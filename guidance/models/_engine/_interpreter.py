@@ -136,6 +136,10 @@ class EngineInterpreter(Interpreter[EngineState]):
                         bytes=b64encode(token.bytes),
                     )
 
+            # Reset captures that were invalidated by backtrack / retry.
+            for name in chunk.cleared_captures:
+                yield self.state.apply_capture(name, None, log_prob=None, is_append=False)
+
             for name in chunk.capture_groups.keys():
                 values = chunk.capture_groups[name]
                 log_probs = chunk.capture_group_log_probs[name]

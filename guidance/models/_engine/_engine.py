@@ -146,6 +146,14 @@ class Engine(ABC):
         all_generated_tokens: list[int] = []
         all_text_bytes = bytearray()
 
+        # Cumulative capture state across iterations, properly invalidated on backtrack.
+        captures_acc: dict = {}
+        cap_log_probs_acc: dict = {}
+        # Track the all_generated_tokens index where each capture was last set.
+        capture_positions: dict[str, int] = {}
+        # Monotonically-adjusted token count that accounts for backtrack.
+        effective_token_count: int = 0
+
         while not parser.done():
             t1 = time.monotonic()
             recode = False
@@ -295,10 +303,27 @@ class Engine(ABC):
                 )
 
             new_bytes_acc = bytearray(legacy_engine_response.new_bytes)
-            captures_acc = dict(legacy_engine_response.capture_groups)
-            cap_log_probs_acc = dict(legacy_engine_response.capture_group_log_probs)
+
+            # Adjust effective token count for backtrack then record new positions.
+            effective_token_count = effective_token_count - backtrack
+            current_pos = effective_token_count
+
+            # Merge current-step captures into cumulative state, recording positions.
+            for k, v in legacy_engine_response.capture_groups.items():
+                captures_acc[k] = v
+                cap_log_probs_acc[k] = legacy_engine_response.capture_group_log_probs[k]
+                capture_positions[k] = current_pos
+
+            # Determine which captures were invalidated by backtrack.
+            cleared_captures: list[str] = []
+            if backtrack:
+                for name, pos in list(capture_positions.items()):
+                    if pos > current_pos:
+                        cleared_captures.append(name)
+                        capture_positions.pop(name, None)
 
             new_token_ids_this_iter = [t.token_id for t in gen_tokens]
+            effective_token_count += len(new_token_ids_this_iter)
             step_tokens_buffer.extend(new_token_ids_this_iter)
             all_generated_tokens.extend(new_token_ids_this_iter)
             all_text_bytes += legacy_engine_response.new_bytes
@@ -413,6 +438,7 @@ class Engine(ABC):
                                 step_tokens_buffer = step_tokens_buffer[: -len(backtrack_token_ids)]
                             if len(all_generated_tokens) >= len(backtrack_token_ids):
                                 all_generated_tokens = all_generated_tokens[: -len(backtrack_token_ids)]
+                            effective_token_count -= len(backtrack_token_ids)
                             if backtrack_bytes_to_remove and all_text_bytes.endswith(backtrack_bytes_to_remove):
                                 all_text_bytes = all_text_bytes[: -len(backtrack_bytes_to_remove)]
 
@@ -423,8 +449,24 @@ class Engine(ABC):
                             backtracked_bytes = backtrack_bytes_from_previous + backtracked_bytes
                             backtrack = previous_response_token_count + backtrack
 
+                            # Invalidate captures set after the injection backtrack point.
+                            inj_cutoff = effective_token_count - len(step_tokens_buffer)
+                            for name, pos in list(capture_positions.items()):
+                                if pos > inj_cutoff:
+                                    cleared_captures.append(name)
+                                    capture_positions.pop(name, None)
+
                             # Set flag to indicate this is an injection backtrack
                             has_injection_backtrack = True
+
+                        else:
+                            # every_k case: no token-level backtrack; invalidate only captures
+                            # set during the current step so the retry regenerates them together.
+                            step_start = effective_token_count - len(step_tokens_buffer)
+                            for name, pos in list(capture_positions.items()):
+                                if pos > step_start:
+                                    cleared_captures.append(name)
+                                    capture_positions.pop(name, None)
 
                         # Inject tokens (applies to both every_k and stop_string cases)
                         inj_token_ids = self.tokenizer.encode(inj_bytes)
@@ -440,10 +482,15 @@ class Engine(ABC):
                             # DON'T add injected tokens to current response - they'll appear in next iteration
                             for k, v in legacy2.capture_groups.items():
                                 captures_acc[k] = v
+                                cap_log_probs_acc[k] = legacy2.capture_group_log_probs[k]
+                                capture_positions[k] = effective_token_count
                             for k, v in legacy2.capture_group_log_probs.items():
                                 cap_log_probs_acc[k] = v
+                                if k not in capture_positions:
+                                    capture_positions[k] = effective_token_count
 
                             usage.ff_tokens += len(ff_tokens2)
+                            effective_token_count += 1 + len(ff_tokens2)
                             step_tokens_buffer.append(inj_token_id)
                             step_tokens_buffer.extend(ff_tokens2)
                             all_generated_tokens.append(inj_token_id)
@@ -485,6 +532,7 @@ class Engine(ABC):
                 backtrack=backtrack,
                 tokens=gen_tokens,
                 injection_backtrack=has_injection_backtrack,
+                cleared_captures=cleared_captures,
             )
 
             yield engine_response

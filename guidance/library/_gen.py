@@ -26,6 +26,7 @@ def gen(
     top_p=1.0,
     save_stop_text: bool | str = False,
     tool_choice: Literal["auto", "required"] = "auto",
+    max_attempts: int = 1,
 ):
     """Generate a set of tokens until a given stop criteria has been met.
 
@@ -81,6 +82,11 @@ def gen(
 
         n : int
             TODO! Will control the number of parallel generation calls made during gen.
+
+        max_attempts : int
+            Maximum number of attempts for regex-constrained generation. If generation fails due
+            to token-level grammar violations, the state is rolled back and retried up to this many
+            times. Defaults to 1 (no retry).
 
         tools : Tool or list or None
             A list of `guidance.Tool` or Python functions (which will be converted to `guidance.Tool`).
@@ -148,6 +154,7 @@ def gen(
         list_append=list_append,
         temperature=temperature,
         max_tokens=max_tokens,
+        max_attempts=max_attempts,
     )
 
 

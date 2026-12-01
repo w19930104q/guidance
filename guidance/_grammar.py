@@ -34,6 +34,7 @@ def gen(
     temperature: float | None = None,
     max_tokens: int | None = None,
     list_append: bool = False,
+    max_attempts: int = 1,
 ) -> RuleNode:
     if stop is not None and stop_regex is not None:
         raise ValueError("You cannot specify both a stop and a stop_regex")
@@ -54,6 +55,7 @@ def gen(
         list_append=list_append,
         temperature=temperature,
         max_tokens=max_tokens,
+        max_attempts=max_attempts,
     )
     return node
 

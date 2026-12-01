@@ -472,6 +472,7 @@ class RuleNode(GrammarNode):
     suffix: LiteralNode | None = None
     stop_capture: str | None = None
     lazy: bool = False
+    max_attempts: int = 1
 
     def __post_init__(self) -> None:
         if (

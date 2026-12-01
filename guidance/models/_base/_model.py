@@ -1,6 +1,7 @@
 # TODO(nopdive): This module requires a memory review.
 
 import queue
+import logging
 import threading
 from contextvars import ContextVar, copy_context
 from copy import deepcopy
@@ -17,8 +18,12 @@ from ..._ast import (
     LiteralNode,
     RoleEnd,
     RoleStart,
+    RuleNode,
     _parse_tags,
 )
+
+logger = logging.getLogger(__name__)
+
 from ..._schema import SamplingParams, StepConfig, TokenUsage
 from ...trace import (
     ImageInput,
@@ -135,18 +140,44 @@ class Model:
         else:
             self._update_trace_node(self._id, self._parent_id, StatelessGuidanceInput(value=node), self.echo)
 
-        # NOTE: passing a copy of the sampling parameters to avoid modifying the original
-        for i, output_attr in enumerate(self._interpreter.run(node, sampling_params=self.sampling_params.copy())):
-            if i != 0:
-                # On the first iteration, we already have a fresh trace node
-                # TODO: should be allowed to associate multiple output_attrs with a single input node?
-                # TODO: put this responsibility on the client in the case that it breaks a single input
-                # node into multiple input nodes to be handled sequentially?
-                self._parent_id = self._id
-                self._id = _gen_id()
-            self._update_trace_node(self._id, self._parent_id, output_attr, self.echo)
-            # Stream current model state
-            self._send_to_event_queue()
+        max_attempts = getattr(node, 'max_attempts', 1)
+        last_exception = None
+
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                logger.warning(
+                    "Generation attempt %d/%d failed. Retrying... (previous error: %s)",
+                    attempt,
+                    max_attempts,
+                    last_exception,
+                )
+
+            # Save state before generation attempt
+            saved_state_str = str(self._interpreter.state)
+            saved_captures = deepcopy(self._interpreter.state.captures)
+            saved_parent_id = self._parent_id
+            saved_id = self._id
+
+            try:
+                # NOTE: passing a copy of the sampling parameters to avoid modifying the original
+                for i, output_attr in enumerate(self._interpreter.run(node, sampling_params=self.sampling_params.copy())):
+                    if i != 0:
+                        self._parent_id = self._id
+                        self._id = _gen_id()
+                    self._update_trace_node(self._id, self._parent_id, output_attr, self.echo)
+                    self._send_to_event_queue()
+                break  # Success — exit retry loop
+            except Exception as e:
+                last_exception = e
+                if attempt == max_attempts - 1:
+                    raise
+                # Roll back interpreter state
+                if hasattr(self._interpreter.state, 'prompt'):
+                    self._interpreter.state.prompt = saved_state_str
+                self._interpreter.state.captures = saved_captures
+                self._parent_id = saved_parent_id
+                self._id = saved_id
+
         return self
 
     def _send_to_event_queue(self) -> None:

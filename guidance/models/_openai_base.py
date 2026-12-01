@@ -134,6 +134,7 @@ class OpenAIState(State):
         self.messages: list[Message] = []
         self.content: list[Content] = []
         self.audio: AssistantAudio | None = None
+        self._tool_results: dict[str, str] = {}
 
     def apply_text(self, text: str) -> None:
         if len(self.content) > 0 and isinstance(self.content[-1], TextContent):
@@ -255,11 +256,12 @@ class BaseOpenAIInterpreter(Interpreter[OpenAIState]):
     # TODO: have top-k be passed programmatically and only if echo=True
     top_k: int | None = 5
 
-    def __init__(self, model: str, client: BaseOpenAIClientWrapper, *, reasoning_effort: str | None = None):
+    def __init__(self, model: str, client: BaseOpenAIClientWrapper, *, reasoning_effort: str | None = None, before_tool_call=None):
         super().__init__(state=OpenAIState())
         self.model = model
         self.client = client
         self.reasoning_effort = reasoning_effort
+        self.before_tool_call = before_tool_call
 
         if "gpt-5" in model:
             # logprobs are not allowed for gpt-5...
@@ -513,14 +515,42 @@ class BaseOpenAIInterpreter(Interpreter[OpenAIState]):
                     name = tool_call.function.name
                     tool = tools[name]
                     args = json.loads(tool_call.function.arguments)
-                    result = tool.call(**args)
+                    cache_key = json.dumps((name, args), sort_keys=True) if tool.side_effect else None
+                    if cache_key is not None and cache_key in self.state._tool_results:
+                        result_str = self.state._tool_results[cache_key]
+                    else:
+                        if tool.side_effect and self.before_tool_call is not None:
+                            if not self.before_tool_call(name, args):
+                                result_str = json.dumps({"cancelled": True, "reason": "User cancelled tool execution"})
+                            else:
+                                result = tool.call(**args)
+                                result_str = json.dumps(result)
+                        else:
+                            result = tool.call(**args)
+                            result_str = json.dumps(result)
+                        if cache_key is not None:
+                            self.state._tool_results[cache_key] = result_str
                 elif isinstance(tool_call, CustomCall):
                     name = tool_call.custom.name
                     tool = tools[name]
-                    result = tool.call(tool_call.custom.input)
+                    input_arg = tool_call.custom.input
+                    cache_key = json.dumps((name, input_arg), sort_keys=True) if tool.side_effect else None
+                    if cache_key is not None and cache_key in self.state._tool_results:
+                        result_str = self.state._tool_results[cache_key]
+                    else:
+                        if tool.side_effect and self.before_tool_call is not None:
+                            if not self.before_tool_call(name, {"input": input_arg}):
+                                result_str = json.dumps({"cancelled": True, "reason": "User cancelled tool execution"})
+                            else:
+                                result = tool.call(input_arg)
+                                result_str = json.dumps(result)
+                        else:
+                            result = tool.call(input_arg)
+                            result_str = json.dumps(result)
+                        if cache_key is not None:
+                            self.state._tool_results[cache_key] = result_str
                 else:
                     raise TypeError(f"Unknown tool call type: {tool_call}")
-                result_str = json.dumps(result)
                 self.state.messages.append(
                     ToolCallResult(
                         tool_call_id=tool_call.id,

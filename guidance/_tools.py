@@ -79,6 +79,7 @@ class Tool(BaseModel):
     description: str
     tool: ToolType
     callable: Callable
+    side_effect: bool = False
     exc_formatter: Callable[[type[BaseException], BaseException, TracebackType], str] | None = None
 
     def call(self, *args, **kwargs) -> Any:

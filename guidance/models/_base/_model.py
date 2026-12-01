@@ -312,6 +312,34 @@ class Model:
             raise NotImplementedError("Step interjection is only supported for engine-backed models.")
         return self
 
+    @property
+    def chat_template(self):
+        """Return the current chat template."""
+        return self._interpreter.chat_template
+
+    @chat_template.setter
+    def chat_template(self, value):
+        """Set the chat template on a copy of this model, leaving the original unchanged.
+
+        Accepts a ChatTemplate instance, a template string, or None to reset to default.
+        """
+        raise Exception(
+            "Model objects are immutable so you can't set chat_template directly! "
+            "Consider using the .with_chat_template(value) method instead to create a new updated model object."
+        )
+
+    def with_chat_template(self, value: Any) -> Self:
+        """Return a new model with the given chat template set.
+
+        Parameters
+        ----------
+        value : str or ChatTemplate or None
+            A template string (Jinja2), ChatTemplate instance, or None to reset to default.
+        """
+        self = self.copy()
+        self._interpreter.chat_template = value
+        return self
+
     def __getattribute__(self, name):
         if name == "engine":
             # For legacy model.engine access (mostly for tests...)

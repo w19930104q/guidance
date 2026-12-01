@@ -2,7 +2,7 @@ import re
 from base64 import b64decode, b64encode
 from copy import deepcopy
 from io import BytesIO
-from typing import Iterator
+from typing import Any, Iterator
 
 from ..._ast import GrammarNode, ImageBlob, JoinNode, LiteralNode, RoleEnd, RoleStart, SpecialToken, ToolCallNode
 from ..._schema import GenTokenExtra, StepConfig, TokenUsage
@@ -17,7 +17,7 @@ class EngineInterpreter(Interpreter[EngineState]):
     def __init__(self, engine: Engine):
         super().__init__(state=EngineState())
         self.engine = engine
-        self.chat_template = self.engine.get_chat_template()
+        self._chat_template = self.engine.get_chat_template()
         self.step_config: StepConfig | None = None
 
     def __deepcopy__(self, memo):
@@ -33,15 +33,41 @@ class EngineInterpreter(Interpreter[EngineState]):
                 setattr(result, k, deepcopy(v, memo))
         return result
 
+    @property
+    def chat_template(self) -> Any | None:
+        return self._chat_template
+
+    @chat_template.setter
+    def chat_template(self, value: Any) -> None:
+        """Set the chat template. Accepts a ChatTemplate instance, a template string,
+        a ChatTemplate subclass, or None (resets to engine default)."""
+        from ...chat import ChatTemplate, load_template_class
+        import inspect
+
+        if value is None:
+            self._chat_template = self.engine.get_chat_template()
+        elif isinstance(value, ChatTemplate):
+            self._chat_template = value
+        elif inspect.isclass(value) and issubclass(value, ChatTemplate):
+            self._chat_template = value()
+        elif isinstance(value, str):
+            template_cls = load_template_class(value)
+            self._chat_template = template_cls()
+        else:
+            raise TypeError(
+                f"chat_template must be a ChatTemplate instance, a ChatTemplate subclass, "
+                f"a template string, or None. Got {type(value)}."
+            )
+
     def get_role_start(self, role: str) -> str:
-        if self.chat_template is None:
+        if self._chat_template is None:
             raise ValueError("Cannot use roles without a chat template")
-        return self.chat_template.get_role_start(role)
+        return self._chat_template.get_role_start(role)
 
     def get_role_end(self, role: str) -> str:
-        if self.chat_template is None:
+        if self._chat_template is None:
             raise ValueError("Cannot use roles without a chat template")
-        return self.chat_template.get_role_end(role)
+        return self._chat_template.get_role_end(role)
 
     def role_start(self, node: RoleStart, **kwargs) -> Iterator[OutputAttr]:
         self.state.active_role = node.role

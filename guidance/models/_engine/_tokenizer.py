@@ -70,6 +70,12 @@ class Tokenizer:
     def chat_template(self) -> Any | None:
         return self._chat_template
 
+    @chat_template.setter
+    def chat_template(self, value: str | ChatTemplate | None) -> None:
+        """Set the chat template. Accepts a template string, ChatTemplate subclass, or None.
+        None resets to the default ChatML template with a warning."""
+        self._chat_template = load_template_class(value)
+
     def __call__(self, byte_string: bytes):
         return self.encode(byte_string)
 

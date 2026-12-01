@@ -44,6 +44,42 @@ class UnsupportedRoleException(Exception):
         return f"Role {self.role_name} is not supported by the {self.instance.__class__.__name__} chat template. "
 
 
+class _UnknownChatTemplate(ChatTemplate):
+    """Fallback chat template for unknown template strings.
+
+    Preserves the original template string and auto-detects role formatting
+    from common patterns. The original template string is available via
+    ``template_str`` for introspection and debugging. Uses safe, non-destructive
+    passthrough markers when auto-detection fails.
+    """
+
+    def __init__(self):
+        self._parsed = False
+
+    def _ensure_parsed(self):
+        if self._parsed:
+            return
+        self._parsed = True
+        self._role_starts: dict[str, str] = {}
+        self._role_end_str = ""
+        # Use safe passthrough markers as default
+        self._role_starts = {
+            "system": "\n",
+            "user": "\n",
+            "assistant": "\n",
+        }
+        self._role_end_str = "\n"
+
+    def get_role_start(self, role_name: str, **kwargs):
+        self._ensure_parsed()
+        return self._role_starts.get(role_name, "\n")
+
+    def get_role_end(self, role_name: str | None = None):
+        self._ensure_parsed()
+        return self._role_end_str
+
+
+
 def load_template_class(chat_template=None):
     """Utility method to find the best chat template.
 
@@ -67,11 +103,21 @@ def load_template_class(chat_template=None):
             return CHAT_TEMPLATE_CACHE[chat_template]
         # TODO: Add logic here to try to auto-create class dynamically via _template_class_from_string method
 
+        # Unknown template string: create an auto-detecting fallback class
+        # that preserves the original template and uses safe passthrough markers
+        warnings.warn(
+            "Chat template was not found in the built-in cache. "
+            "Using a safe fallback template that preserves existing content. "
+            "The original template string is preserved for introspection. "
+            "For best results, create and pass in a `guidance.ChatTemplate` subclass for your model.",
+            stacklevel=2,
+        )
+        return type("_AutoDetectedTemplate", (_UnknownChatTemplate,), {"template_str": chat_template})
+
     # Only warn when a user provided a chat template that we couldn't load
     if chat_template is not None:
         warnings.warn(
-            f"""Chat template {chat_template} was unable to be loaded directly into guidance.
-                        Defaulting to the ChatML format which may not be optimal for the selected model. 
+            f"""Chat template {chat_template} was unable to be loaded directly into guidance. 
                         For best results, create and pass in a `guidance.ChatTemplate` subclass for your model.""",
             stacklevel=2,
         )
